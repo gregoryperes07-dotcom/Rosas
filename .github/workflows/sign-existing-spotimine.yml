@@ -49,32 +49,16 @@ jobs:
           set -euo pipefail
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           test -x "$APKSIGNER"
-
           INPUT_APK="$(find unsigned -type f -name "*.apk" -print -quit)"
           test -n "$INPUT_APK"
           test -s "$INPUT_APK"
 
           KEYSTORE="$RUNNER_TEMP/spotimine-test-signing.jks"
           KEY_PASSWORD="$(openssl rand -hex 24)"
-          keytool -genkeypair -noprompt -v \\
-            -keystore "$KEYSTORE" \\
-            -storepass "$KEY_PASSWORD" \\
-            -keypass "$KEY_PASSWORD" \\
-            -alias spotimine \\
-            -keyalg RSA -keysize 2048 -validity 10000 \\
-            -dname "CN=SpotiMine Launcher, OU=Testing, O=SpotiMine, C=BR"
+          keytool -genkeypair -noprompt -v -keystore "$KEYSTORE" -storepass "$KEY_PASSWORD" -keypass "$KEY_PASSWORD" -alias spotimine -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=SpotiMine Launcher, OU=Testing, O=SpotiMine, C=BR"
 
           mkdir -p signed
-          "$APKSIGNER" sign \\
-            --ks "$KEYSTORE" \\
-            --ks-key-alias spotimine \\
-            --ks-pass "pass:$KEY_PASSWORD" \\
-            --key-pass "pass:$KEY_PASSWORD" \\
-            --v1-signing-enabled true \\
-            --v2-signing-enabled true \\
-            --v3-signing-enabled true \\
-            --out signed/SpotiMine-Launcher.apk \\
-            "$INPUT_APK"
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias spotimine --ks-pass "pass:$KEY_PASSWORD" --key-pass "pass:$KEY_PASSWORD" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out signed/SpotiMine-Launcher.apk "$INPUT_APK"
 
           "$APKSIGNER" verify --verbose --print-certs signed/SpotiMine-Launcher.apk
           test -s signed/SpotiMine-Launcher.apk
