@@ -1,0 +1,89 @@
+name: Sign SpotiMine APK for modern Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sign-existing-spotimine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign-apk:
+    name: Sign prebuilt SpotiMine APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install Android signing tools
+        shell: bash
+        run: sdkmanager --install "build-tools;35.0.0"
+
+      - name: Download previously built unsigned APK
+        uses: actions/download-artifact@v4
+        with:
+          name: SpotiMine-Launcher-Android-ARM64
+          run-id: 52709479811
+          github-token: ${{ github.token }}
+          path: unsigned
+
+      - name: Sign APK with Android v1, v2 and v3
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$APKSIGNER"
+
+          INPUT_APK="$(find unsigned -type f -name "*.apk" -print -quit)"
+          test -n "$INPUT_APK"
+          test -s "$INPUT_APK"
+
+          KEYSTORE="$RUNNER_TEMP/spotimine-test-signing.jks"
+          KEY_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt -v \\
+            -keystore "$KEYSTORE" \\
+            -storepass "$KEY_PASSWORD" \\
+            -keypass "$KEY_PASSWORD" \\
+            -alias spotimine \\
+            -keyalg RSA -keysize 2048 -validity 10000 \\
+            -dname "CN=SpotiMine Launcher, OU=Testing, O=SpotiMine, C=BR"
+
+          mkdir -p signed
+          "$APKSIGNER" sign \\
+            --ks "$KEYSTORE" \\
+            --ks-key-alias spotimine \\
+            --ks-pass "pass:$KEY_PASSWORD" \\
+            --key-pass "pass:$KEY_PASSWORD" \\
+            --v1-signing-enabled true \\
+            --v2-signing-enabled true \\
+            --v3-signing-enabled true \\
+            --out signed/SpotiMine-Launcher.apk \\
+            "$INPUT_APK"
+
+          "$APKSIGNER" verify --verbose --print-certs signed/SpotiMine-Launcher.apk
+          test -s signed/SpotiMine-Launcher.apk
+          ls -lh signed/SpotiMine-Launcher.apk
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotiMine-Launcher-Android-SIGNED
+          path: signed/SpotiMine-Launcher.apk
+          if-no-files-found: error
+          retention-days: 30
