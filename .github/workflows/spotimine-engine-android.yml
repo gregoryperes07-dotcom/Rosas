@@ -1,0 +1,272 @@
+name: SpotiMine Android Engine 0.11.0
+
+on:
+  push:
+    branches:
+      - spotimine/android-engine
+    paths:
+      - .github/workflows/spotimine-engine-android.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-android:
+    name: Build SpotiMine with integrated Java engine
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout SpotiMine integration
+        uses: actions/checkout@v4
+
+      - name: Checkout Amethyst Android engine
+        uses: actions/checkout@v4
+        with:
+          repository: AngelAuraMC/Amethyst-Android
+          ref: v3_openjdk
+          submodules: recursive
+          path: engine
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download Android Java runtime (ARM64 and other supported ABIs)
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: engine/app_pojavlauncher/src/main/assets/components/jre
+          workflow_conclusion: completed
+          repo: AngelAuraMC/angelauramc-openjdk-build
+          branch: buildjre8
+          name: jre8-pojav
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: false
+          gradle-version: '9.6.1'
+
+      - name: Rebrand and integrate SpotiMine home screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          root = Path("engine")
+          gradle = root / "app_pojavlauncher/build.gradle"
+          text = gradle.read_text()
+          replacements = {
+              'applicationId "org.angelauramc.amethyst"': 'applicationId "com.spotimine.launcher"',
+              "versionName getVersionName()": 'versionName "0.11.0"',
+              "versionCode 10000000": "versionCode 11000000",
+              "            applicationIdSuffix '.debug'\\n": "",
+              '"Amethyst (Debug)"': '"SpotiMine Launcher"',
+              '"Amethyst"': '"SpotiMine Launcher"',
+              "'org.angelauramc.amethyst.debug'": "'com.spotimine.launcher'",
+              "'org.angelauramc.amethyst.scoped.gamefolder.debug'": "'com.spotimine.launcher.scoped.gamefolder'",
+              "'org.angelauramc.amethyst.scoped.controlfolder.debug'": "'com.spotimine.launcher.scoped.controlfolder'",
+              "'org.angelauramc.amethyst.scoped.gamefolder'": "'com.spotimine.launcher.scoped.gamefolder'",
+              "'org.angelauramc.amethyst.scoped.controlfolder'": "'com.spotimine.launcher.scoped.controlfolder'",
+              "'org.angelauramc.amethyst'": "'com.spotimine.launcher'",
+          }
+          for old, new in replacements.items():
+              text = text.replace(old, new)
+          gradle.write_text(text)
+
+          # Route the first app launch through the SpotiMine home, then use
+          # Amethyst's own native launcher activity for the actual game engine.
+          storage_activity = root / "app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/TestStorageActivity.java"
+          java = storage_activity.read_text()
+          old = "new Intent(this, LauncherActivity.class)"
+          if old not in java:
+              raise SystemExit("Could not locate TestStorageActivity engine handoff")
+          java = java.replace(old, "new Intent(this, SpotiMineHomeActivity.class)", 1)
+          storage_activity.write_text(java)
+
+          activity = root / "app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/SpotiMineHomeActivity.java"
+          activity.write_text(r"""package net.kdt.pojavlaunch;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.ActivityInfo;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public final class SpotiMineHomeActivity extends Activity {
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+                  webView = new WebView(this);
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(false);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                  settings.setSupportMultipleWindows(false);
+                  webView.addJavascriptInterface(new SpotiMineBridge(), "SpotiMineAndroid");
+                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          return !"file".equals(uri.getScheme()) && !"about".equals(uri.getScheme());
+                      }
+                  });
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/spotimine/index.html");
+              }
+
+              private final class SpotiMineBridge {
+                  @JavascriptInterface
+                  public void openGameEngine() {
+                      runOnUiThread(() -> startActivity(
+                          new Intent(SpotiMineHomeActivity.this, LauncherActivity.class)
+                      ));
+                  }
+
+                  @JavascriptInterface
+                  public String engineStatus() {
+                      return "Amethyst Android engine · Java ARM64 · native graphics";
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
+              }
+          }
+          """)
+
+          # Lock the launcher flow to landscape, including the integrated home.
+          manifest = root / "app_pojavlauncher/src/main/AndroidManifest.xml"
+          android = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", android)
+          tree = ET.parse(manifest)
+          app = tree.getroot().find("application")
+          if app is None:
+              raise SystemExit("Android application node not found")
+          found_home = False
+          for node in app.findall("activity"):
+              name = node.get(f"{{{android}}}name", "")
+              if name in (".TestStorageActivity", ".LauncherActivity", ".MainActivity"):
+                  node.set(f"{{{android}}}screenOrientation", "landscape")
+              if name == ".SpotiMineHomeActivity":
+                  found_home = True
+          if not found_home:
+              ET.SubElement(app, "activity", {
+                  f"{{{android}}}name": ".SpotiMineHomeActivity",
+                  f"{{{android}}}exported": "false",
+                  f"{{{android}}}screenOrientation": "landscape",
+                  f"{{{android}}}configChanges": "keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout",
+              })
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+          assets = root / "app_pojavlauncher/src/main/assets"
+          (assets / "spotimine").mkdir(parents=True, exist_ok=True)
+          (assets / "spotimine/index.html").write_text(r"""<!doctype html>
+          <html lang="pt-BR">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+            <meta name="theme-color" content="#0b0d18">
+            <title>SpotiMine Launcher</title>
+            <style>
+              :root{color-scheme:dark;--bg:#0b0d18;--panel:#121629;--panel2:#171d34;--line:#29314f;--text:#f3f2ff;--muted:#a1a8c4;--accent:#a78bfa;--accent2:#7760d7}
+              *{box-sizing:border-box}html,body{margin:0;min-height:100%;width:100%;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:radial-gradient(ellipse at 76% 30%,#25204b 0,transparent 42%),linear-gradient(135deg,#0b0d18,#10172a);color:var(--text)}
+              body{min-height:100vh;display:grid;place-items:center;padding:24px;overflow:auto}
+              .shell{width:min(1120px,100%);min-height:min(680px,calc(100vh - 48px));border:1px solid #303758;background:rgba(13,17,32,.92);border-radius:26px;display:grid;grid-template-columns:220px 1fr;overflow:hidden;box-shadow:0 28px 90px #0008}
+              aside{background:linear-gradient(180deg,#12172b,#0e1324);border-right:1px solid var(--line);padding:28px 20px;display:flex;flex-direction:column}
+              .brand{display:flex;align-items:center;gap:12px;margin-bottom:52px}.mark{width:42px;height:42px;border-radius:14px;background:linear-gradient(145deg,#b9a5ff,#7154d4);display:grid;place-items:center;color:#17132b;font-weight:900;font-size:22px;box-shadow:0 8px 24px #8b70ff55}.brand b{font-size:17px;letter-spacing:.2px}.brand small{display:block;color:#929bbd;font-size:9px;letter-spacing:2px;margin-top:3px}
+              .navtitle{font-size:9px;color:#7f89a9;letter-spacing:1.8px;margin:0 0 12px 10px}.nav{padding:13px 12px;border-radius:11px;color:#c5c9de;font-size:13px;margin-bottom:6px;background:transparent;border:1px solid transparent}.nav.active{background:#282448;border-color:#4b4078;color:#fff}.sidefoot{margin-top:auto;color:#828ba8;font-size:10px;line-height:1.6}.dot{display:inline-block;width:7px;height:7px;background:#61d69a;border-radius:50%;margin-right:7px;box-shadow:0 0 12px #61d69a88}
+              main{padding:34px 42px;display:flex;flex-direction:column}.top{display:flex;justify-content:space-between;align-items:center;color:#9aa3c0;font-size:10px;letter-spacing:1.6px}.version{border:1px solid var(--line);padding:8px 12px;border-radius:20px;color:#b6a9f3;background:#17192d}
+              .hero{display:grid;grid-template-columns:1fr 260px;gap:24px;align-items:center;flex:1;padding:30px 0}.eyebrow{color:#b7a8ff;font-size:10px;letter-spacing:2.3px;font-weight:700}.hero h1{font-size:clamp(34px,5vw,58px);line-height:1.04;margin:18px 0 14px;letter-spacing:-2px}.hero h1 span{color:var(--accent)}.hero p{max-width:510px;color:var(--muted);line-height:1.7;font-size:14px}
+              .visual{height:250px;position:relative;display:grid;place-items:center}.orb{width:190px;height:190px;border-radius:50%;border:1px solid #8e7ae866;box-shadow:0 0 45px #8e7ae833,inset 0 0 40px #8e7ae822;display:grid;place-items:center;transform:rotate(-12deg)}.cube{width:92px;height:92px;background:linear-gradient(135deg,#a58aff,#5545a5);clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);box-shadow:0 12px 28px #705ad988;display:grid;place-items:center;font-size:35px;color:#120f25;font-weight:900}.spark{position:absolute;color:#d2c7ff;font-size:22px}.s1{top:28px;right:34px}.s2{bottom:36px;left:18px}
+              .actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:28px}.btn{border:0;border-radius:12px;padding:15px 22px;font-weight:750;font-size:13px;cursor:pointer}.primary{background:linear-gradient(110deg,#b49bff,#8063e8);color:#17122b;box-shadow:0 10px 28px #8867ec55}.secondary{background:#1b2138;border:1px solid #353d5e;color:#e5e6f4}.btn:active{transform:translateY(1px)}
+              .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:4px 0 18px}.card{background:linear-gradient(145deg,#171d34,#12182b);border:1px solid var(--line);border-radius:14px;padding:16px}.card b{display:block;font-size:12px;margin:7px 0}.card small{color:var(--muted);font-size:10px;line-height:1.5}.card i{font-style:normal;color:#bdaeff;font-size:18px}
+              .status{border-top:1px solid var(--line);padding-top:14px;color:#8f99b9;font-size:10px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.status b{color:#76dca8;font-weight:650}
+              @media(max-width:760px){.shell{grid-template-columns:1fr}aside{display:none}main{padding:24px}.hero{grid-template-columns:1fr}.visual{display:none}.cards{grid-template-columns:1fr 1fr}.hero h1{font-size:38px}}
+            </style>
+          </head>
+          <body>
+            <div class="shell">
+              <aside><div class="brand"><div class="mark">S</div><div><b>SpotiMine</b><small>JAVA LAUNCHER</small></div></div><div class="navtitle">MENU PRINCIPAL</div><div class="nav active">⌂ &nbsp; Início</div><div class="nav">▦ &nbsp; Versões e perfis</div><div class="nav">⌘ &nbsp; Mods e modpacks</div><div class="nav">◈ &nbsp; Personalização</div><div class="sidefoot"><span class="dot"></span>Motor Android integrado<br>SpotiMine · 0.11.0</div></aside>
+              <main><div class="top"><span>SPOTIMINE / DASHBOARD</span><span class="version">0.11.0 · ENGINE PREVIEW</span></div>
+                <section class="hero"><div><div class="eyebrow">MINECRAFT JAVA EDITION · ANDROID</div><h1>Seu próximo mundo<br><span>começa aqui.</span></h1><p>O SpotiMine agora inclui um motor Android nativo baseado no Amethyst. O jogo, Java, renderização, contas, versões e mod loaders são executados dentro deste mesmo aplicativo.</p>
+                  <div class="actions"><button class="btn primary" onclick="startGame()">Abrir biblioteca do jogo&nbsp; →</button><button class="btn secondary" onclick="showEngine()">Ver motor</button></div>
+                </div><div class="visual"><div class="orb"><div class="cube">S</div></div><span class="spark s1">✦</span><span class="spark s2">✧</span></div></section>
+                <section class="cards"><article class="card"><i>▦</i><b>Versões e runtimes</b><small>Escolha a versão do Minecraft e gerencie os ambientes Java.</small></article><article class="card"><i>⌘</i><b>Mods e modpacks</b><small>Use as ferramentas e compatibilidade do motor integrado.</small></article><article class="card"><i>♙</i><b>Contas e controles</b><small>Configure autenticação, perfil e controles na biblioteca do jogo.</small></article></section>
+                <div class="status"><span><span class="dot"></span>Motor local: <b id="engine">verificando…</b></span><span>Orientação horizontal bloqueada</span></div>
+              </main>
+            </div>
+            <script>
+              function startGame(){if(window.SpotiMineAndroid){window.SpotiMineAndroid.openGameEngine()}else{alert('O motor Android não foi inicializado nesta compilação.')}}
+              function showEngine(){const e=document.getElementById('engine');e.textContent=window.SpotiMineAndroid?window.SpotiMineAndroid.engineStatus():'indisponível'}
+              showEngine();
+            </script>
+          </body></html>
+          """)
+
+          notices = assets / "licenses/SPOTIMINE_ENGINE_NOTICE.txt"
+          notices.parent.mkdir(parents=True, exist_ok=True)
+          notices.write_text(
+              "SpotiMine Launcher 0.11.0 engine preview.\\n"
+              "Android game runtime and rendering components are based on Amethyst-Android, "
+              "a GNU LGPLv3 project maintained at https://github.com/AngelAuraMC/Amethyst-Android.\\n"
+              "This build retains upstream license and third-party notices in this application.\\n"
+              "SpotiMine is an independent project and is not affiliated with Mojang or Microsoft.\\n"
+          )
+          print("SpotiMine home screen and Amethyst engine handoff prepared.")
+          PY
+
+      - name: Generate language list
+        working-directory: engine
+        run: |
+          chmod +x scripts/languagelist_updater.sh
+          bash scripts/languagelist_updater.sh
+
+      - name: Build Android APK (ARM64-capable engine)
+        working-directory: engine
+        run: gradle :app_pojavlauncher:assembleDebug
+
+      - name: Verify APK signature and package
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk"
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          echo "APK=$APK" >> "$GITHUB_ENV"
+          ls -lh "$APK"
+
+      - name: Upload SpotiMine APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotiMine-Launcher-0.11.0-Android-Engine-Preview
+          path: engine/app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk
+          if-no-files-found: error
+          retention-days: 30
