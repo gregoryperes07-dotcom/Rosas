@@ -40,7 +40,7 @@ jobs:
           lib = Path("spotimine-launcher/src-tauri/src/lib.rs")
           src = lib.read_text()
           marker = "pub fn run() {"
-          mobile = "#[cfg_attr(mobile, tauri::mobile_entry_point)]\\n" + marker
+          mobile = "#[cfg_attr(mobile, tauri::mobile_entry_point)]\n" + marker
           if marker not in src:
               raise SystemExit("Could not find run() in src-tauri/src/lib.rs")
           if "tauri::mobile_entry_point" not in src:
@@ -49,11 +49,11 @@ jobs:
 
           minecraft = Path("spotimine-launcher/src-tauri/src/minecraft.rs")
           src = minecraft.read_text()
-          old = "pub struct VersionSummary {\\n    pub id: String,\\n    pub kind: String,"
-          new = "pub struct VersionSummary {\\n    pub id: String,\\n    #[serde(rename = \\"type\\")]\\n    pub kind: String,"
+          old = "pub struct VersionSummary {\n    pub id: String,\n    pub kind: String,"
+          new = "pub struct VersionSummary {\n    pub id: String,\n    #[serde(rename = \"type\")]\n    pub kind: String,"
           if old in src:
               minecraft.write_text(src.replace(old, new, 1))
-          elif '#[serde(rename = "type")]\\n    pub kind: String,' not in src:
+          elif '#[serde(rename = "type")]\n    pub kind: String,' not in src:
               raise SystemExit("Could not locate VersionSummary.kind for JSON field mapping")
 
           print("Configured Tauri mobile entry point and Minecraft version JSON field.")
