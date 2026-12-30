@@ -46,14 +46,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android SDK, platform and NDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;27.2.12479018
+          packages: ''
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 
       - name: Configure Rust Android target
         uses: dtolnay/rust-toolchain@stable
