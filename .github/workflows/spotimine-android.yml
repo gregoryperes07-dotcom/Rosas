@@ -181,18 +181,51 @@ jobs:
         working-directory: spotimine-launcher
         run: npx tauri android build --apk --target aarch64
 
-      - name: Collect APK
+      - name: Sign APK with Android v2 and v3 signatures
         shell: bash
         run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          test -x "$APKSIGNER"
+
+          APK_DIR="spotimine-launcher/src-tauri/gen/android/app/build/outputs/apk"
+          UNSIGNED_APK="$(find "$APK_DIR" -type f -name "*unsigned.apk" -print -quit)"
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="$(find "$APK_DIR" -type f -name "*.apk" -print -quit)"
+          fi
+          test -n "$UNSIGNED_APK"
+          test -s "$UNSIGNED_APK"
+
+          KEYSTORE="$RUNNER_TEMP/spotimine-test-signing.jks"
+          keytool -genkeypair -noprompt -v \
+            -keystore "$KEYSTORE" \
+            -storepass "Spotimine-Test-Only-2026" \
+            -keypass "Spotimine-Test-Only-2026" \
+            -alias spotimine \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=SpotiMine Launcher, OU=Testing, O=SpotiMine, C=BR"
+
           mkdir -p artifacts
-          find spotimine-launcher/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" -print -exec cp {} artifacts/ \;
-          test -n "$(find artifacts -type f -name "*.apk" -print -quit)"
-          ls -lh artifacts
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias spotimine \
+            --ks-pass pass:Spotimine-Test-Only-2026 \
+            --key-pass pass:Spotimine-Test-Only-2026 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out artifacts/SpotiMine-Launcher.apk \
+            "$UNSIGNED_APK"
+
+          "$APKSIGNER" verify --verbose --print-certs artifacts/SpotiMine-Launcher.apk
+          test -s artifacts/SpotiMine-Launcher.apk
+          ls -lh artifacts/SpotiMine-Launcher.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: SpotiMine-Launcher-Android-ARM64
-          path: artifacts/*.apk
+          path: artifacts/SpotiMine-Launcher.apk
           if-no-files-found: error
           retention-days: 30
