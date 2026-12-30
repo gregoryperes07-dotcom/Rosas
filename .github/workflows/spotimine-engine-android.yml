@@ -79,6 +79,7 @@ jobs:
           }
           for old, new in replacements.items():
               text = text.replace(old, new)
+          text = re.sub(r"(?m)^\s*applicationIdSuffix\s+'.debug'\s*\n", "", text)
           gradle.write_text(text)
 
           # Route the first app launch through the SpotiMine home, then use
@@ -263,10 +264,35 @@ jobs:
           echo "APK=$APK" >> "$GITHUB_ENV"
           ls -lh "$APK"
 
+      - name: Verify application id
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAPT="$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)"
+          "$AAPT" dump badging app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk | grep -F "package: name='com.spotimine.launcher'"
+
+      - name: Package reproducible engine source
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf SpotiMine-Launcher-0.11.0-Android-Engine-Source.tar.gz \
+            --exclude='engine/.git' --exclude='engine/**/.git' \
+            --exclude='engine/**/build' --exclude='engine/.gradle' engine
+
+
       - name: Upload SpotiMine APK
         uses: actions/upload-artifact@v4
         with:
           name: SpotiMine-Launcher-0.11.0-Android-Engine-Preview
           path: engine/app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotiMine-Launcher-0.11.0-Android-Engine-Source
+          path: SpotiMine-Launcher-0.11.0-Android-Engine-Source.tar.gz
           if-no-files-found: error
           retention-days: 30
