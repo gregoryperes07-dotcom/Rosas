@@ -35,6 +35,60 @@ jobs:
           sed -i 's/reqwest = { version = "0.12", features = \["json", "rustls-tls"\] }/reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }/' spotimine-launcher/src-tauri/Cargo.toml
           grep '^reqwest' spotimine-launcher/src-tauri/Cargo.toml
 
+      - name: Generate required Tauri app icon
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import math, pathlib, struct, zlib
+
+          width = height = 512
+          segments = [
+              ((350, 125), (162, 125)),
+              ((162, 125), (162, 256)),
+              ((162, 256), (350, 256)),
+              ((350, 256), (350, 387)),
+              ((350, 387), (162, 387)),
+          ]
+
+          def distance_to_segment(px, py, a, b):
+              ax, ay = a
+              bx, by = b
+              dx, dy = bx - ax, by - ay
+              length_sq = dx * dx + dy * dy
+              t = 0.0 if length_sq == 0 else max(0.0, min(1.0, ((px-ax)*dx + (py-ay)*dy) / length_sq))
+              return math.hypot(px - (ax + t*dx), py - (ay + t*dy))
+
+          raw = bytearray()
+          for y in range(height):
+              raw.append(0)
+              for x in range(width):
+                  bg = (15 + y // 64, 23 + x // 128, 39 + y // 48)
+                  d = min(distance_to_segment(x, y, a, b) for a, b in segments)
+                  if d < 42:
+                      glow = max(0.0, min(1.0, (42 - d) / 8))
+                      target = (64, 235, 185)
+                      color = tuple(int(bg[i] * (1-glow) + target[i] * glow) for i in range(3))
+                  elif d < 72:
+                      glow = (72 - d) / 30 * 0.18
+                      target = (25, 190, 150)
+                      color = tuple(int(bg[i] * (1-glow) + target[i] * glow) for i in range(3))
+                  else:
+                      color = bg
+                  raw.extend((*color, 255))
+
+          def png_chunk(kind, data):
+              return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+
+          png = (b"\\x89PNG\\r\\n\\x1a\\n"
+                 + png_chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0))
+                 + png_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+                 + png_chunk(b"IEND", b""))
+          icon = pathlib.Path("spotimine-launcher/src-tauri/icons/icon.png")
+          icon.parent.mkdir(parents=True, exist_ok=True)
+          icon.write_bytes(png)
+          print(f"Created {icon} ({len(png)} bytes)")
+          PY
+
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
